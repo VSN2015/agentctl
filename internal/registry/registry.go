@@ -28,6 +28,7 @@ func ToolRules() []rules.ToolRule {
 type AgentParams struct {
 	Getenv          func(string) string
 	Home, Cwd, GOOS string
+	ManagedRoot     string // "" means the real root; tests point it at a temp dir
 }
 
 // Agents builds the agents. An agent whose config directory cannot be
@@ -40,5 +41,5 @@ func Agents(p AgentParams) []agent.Agent {
 		}
 		dir = filepath.Join(p.Home, ".claude")
 	}
-	return []agent.Agent{claude.New(dir, p.Cwd, p.Home, p.GOOS)}
+	return []agent.Agent{claude.NewRooted(dir, p.Cwd, p.Home, p.GOOS, p.ManagedRoot)}
 }

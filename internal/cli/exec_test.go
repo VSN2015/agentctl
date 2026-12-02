@@ -8,10 +8,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/VSN2015/agentctl/internal/agent/claude"
 	"github.com/VSN2015/agentctl/internal/run"
 )
 
@@ -24,7 +26,7 @@ func emptyHomeIO(t *testing.T) (IO, *bytes.Buffer, *bytes.Buffer) {
 		"DOCKER_HOST": "unix://" + filepath.Join(dir, "docker.sock")}
 	io, out, errb := newIO()
 	io.Getenv = func(k string) string { return env[k] }
-	io.Home, io.Cwd = dir, dir
+	io.Home, io.Cwd, io.SysRoot, io.ManagedRoot = dir, dir, filepath.Join(dir, "nosys"), filepath.Join(dir, "nomanaged")
 	return io, out, errb
 }
 
@@ -146,6 +148,69 @@ func TestBuildDepsProgressOnlyOnNonDumbErrTerminal(t *testing.T) {
 		}
 		if d := buildDeps(context.Background(), run.Options{Command: "doctor"}, io); (d.Progress != nil) != c.want {
 			t.Errorf("tty %v term %q: progress set %v", c.tty, c.term, d.Progress != nil)
+		}
+	}
+}
+
+// The EC2 hint reads /sys; a test that leaves IO.SysRoot empty would consult the real host.
+func TestBuildDepsSysRootSeam(t *testing.T) {
+	ec2 := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ec2, "class/dmi/id"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ec2, "class/dmi/id/sys_vendor"), []byte("Amazon EC2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for sys, want := range map[string]bool{ec2: true, t.TempDir(): false} {
+		io, out, _ := emptyHomeIO(t)
+		io.SysRoot = sys
+		if defaultExec(context.Background(), run.Options{Command: "inventory", Offline: true, Since: 720 * 3600e9}, io); strings.Contains(out.String(), "default credential chain") != want {
+			t.Errorf("SysRoot %s: chain shown = %v, want %v\n%s", sys, !want, want, out)
+		}
+	}
+}
+
+// Managed settings live at an absolute host path; a test that leaves IO.ManagedRoot empty would
+// consult the real machine. A deny rule under the fixture root must change the report, an empty root must not.
+func TestBuildDepsManagedRootSeam(t *testing.T) {
+	paths := claude.ManagedPaths(runtime.GOOS)
+	if len(paths) == 0 {
+		t.Skip("no managed settings path on " + runtime.GOOS)
+	}
+	managed := t.TempDir()
+	mf := filepath.Join(managed, paths[0])
+	if err := os.MkdirAll(filepath.Dir(mf), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mf, []byte(`{"permissions":{"deny":["Bash(aws:*)"]}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for root, want := range map[string]string{managed: "denied", t.TempDir(): "asks"} {
+		io, out, _ := emptyHomeIO(t)
+		base := io.Getenv
+		io.Getenv = func(k string) string {
+			switch k {
+			case "AWS_ACCESS_KEY_ID":
+				return "AKIAEXAMPLEEXAMPLE1"
+			case "AWS_SECRET_ACCESS_KEY":
+				return "canary-not-a-secret"
+			}
+			return base(k)
+		}
+		io.ManagedRoot = root
+		if got := defaultExec(context.Background(), run.Options{Command: "doctor", Offline: true, JSON: true, Since: 720 * 3600e9}, io); got != 0 {
+			t.Fatalf("exit %d\n%s", got, out)
+		}
+		var doc struct {
+			Credentials []struct {
+				Agents []struct{ Access string } `json:"agents"`
+			} `json:"credentials"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &doc); err != nil || len(doc.Credentials) == 0 || len(doc.Credentials[0].Agents) != 1 {
+			t.Fatalf("json %v\n%s", err, out)
+		}
+		if got := doc.Credentials[0].Agents[0].Access; got != want {
+			t.Errorf("ManagedRoot %s: access %q, want %q", root, got, want)
 		}
 	}
 }

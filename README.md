@@ -14,11 +14,11 @@ This is `agentctl doctor --offline` on a machine with one AWS profile and a `gh`
 $ agentctl doctor --offline
 agentctl doctor - 30 days - offline
 
-SEV  TOOL    NAME        AGENT    USED 30d  CHECKED  ISSUE
------------------------------------------------------------------
-MED  AWS     staging     allowed  0         offline  unused
-MED  agent   shell       allowed  -         -        unrestricted
-OK   GitHub  github.com  allowed  41        offline  -
+SEV  TOOL    NAME              AGENT    USED 30d  CHECKED  ISSUE
+-----------------------------------------------------------------------
+MED  AWS     staging           allowed  0         offline  unused
+MED  agent   shell             allowed  -         -        unrestricted
+OK   GitHub  alice@github.com  allowed  41        offline  -
 
 Fix
   1  deny "Bash(aws:*)" in ~/.claude/settings.json
@@ -83,11 +83,11 @@ Start with `agentctl doctor --offline` to see a report without any network reque
 
 ## What it reads
 
-It reads the files and environment where credentials are configured (for example `~/.aws`, the `gh` hosts file, environment variables), Claude Code settings and session history under every project, and your shell history. It writes nothing to disk; this includes online runs, which skip any profile whose resolution would need a helper process, an MFA code, an SSO refresh or an `aws login` refresh (each skipped with a note).
+It reads the files and environment where credentials are configured (for example `~/.aws`, the `gh` hosts file, environment variables), Claude Code settings and session history under every project, and your shell history. It writes nothing to disk, apart from a temporary directory it creates and removes for the online `gh` check; online runs skip any profile whose resolution would need a helper process, an MFA code, an SSO refresh or an `aws login` refresh (each skipped with a note).
 
 ## What it contacts, and when
 
-By default it is online: it asks AWS (identity, attached policies, access key last-used) and GitHub (`gh api user`) what a credential can do. Before any call it lists the providers and notes that the requests appear in their audit logs, then asks once.
+By default it is online: it asks AWS (identity, attached policies, access key last-used) and GitHub (`gh api user`) what a credential can do. Before any call it lists the providers and notes that the requests appear in their audit logs, then asks once. `gh` is run with a private, empty configuration (a temporary directory agentctl creates and removes), so files in the `gh` config directory cannot redirect the request, and a token stored in the `gh` hosts file is not checked online.
 
 - Answer `n`, or pass `--offline`: nothing leaves the machine.
 - `--yes`: skip the question.
@@ -110,6 +110,8 @@ On a terminal the output is coloured with symbols. When piped or redirected (for
 ## Running on servers
 
 Credentials in the environment are reported by variable name. Online, AWS is resolved through the standard credential chain, so an instance or container role is reported even when there is no `~/.aws`. The answer is for the account `agentctl` runs as.
+
+GitHub logins are listed one per account per host (`alice@github.com`), or, when the file names no active account, one host-level entry (`github.com`) in addition to the accounts, and a token set through an environment variable is listed separately (`GH_TOKEN@github.com`). Offline, or for an account that is not the one in effect, `agentctl` does not check what the token can do. Such an account is reported as low severity "not in effect", with a `gh auth logout` or `gh auth status` suggestion instead of a deny rule.
 
 ## Limits
 
