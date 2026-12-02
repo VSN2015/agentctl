@@ -17,17 +17,19 @@ func (s *Scanner) Resolve(ctx context.Context, c model.Credential) (*model.Resol
 	switch {
 	case c.Host == "":
 		return nil, &scan.SkipError{Reason: "no host to query"}
+	case c.Kind != "env-token" && !(c.Kind == "file-host" && !s.envHost[c.Host]):
+		return nil, nil // gh answers for another token; leave this one unchecked, without a note
+	case s.cfgSkip != "": // gh config could send the token elsewhere: checked before any per-host rule
+		return nil, &scan.SkipError{Reason: s.cfgSkip}
+	case s.flagAll || s.flagged[c.Host]:
+		return nil, &scan.SkipError{Reason: "the gh hosts file sets extra options for this host; not checked online"}
 	case c.Kind == "env-token" && s.unnamed[c.Host]: // never send the user's token to a host only hosts.yml names
 		return nil, &scan.SkipError{Reason: "the host comes only from the gh hosts file; set GH_HOST to check it online"}
-	case c.Kind == "env-token": // gh prefers the environment token
-	case c.Kind == "file-host" && !s.envHost[c.Host]: // active stored account, nothing overrides it
-	default:
-		return nil, nil // gh answers for another token; leave this one unchecked, without a note
 	}
 	// ExecRunner inherits the parent environment (scan/runner.go:27), so a GH_TOKEN set for
 	// agentctl is what gh uses here.
 	out, err := s.run.Run(ctx, "gh", []string{"api", "-i", "--hostname", c.Host, "user"},
-		[]string{"GH_NO_UPDATE_NOTIFIER=1", "GH_PROMPT_DISABLED=1"})
+		[]string{"GH_NO_UPDATE_NOTIFIER=1", "GH_PROMPT_DISABLED=1", "GH_CONFIG_DIR=" + s.dir}) // gh reads the directory that was checked
 	if errors.Is(err, exec.ErrNotFound) {
 		return nil, &scan.SkipError{Reason: "gh not installed"}
 	}

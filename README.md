@@ -87,7 +87,7 @@ It reads the files and environment where credentials are configured (for example
 
 ## What it contacts, and when
 
-By default it is online: it asks AWS (identity, attached policies, access key last-used) and GitHub (`gh api user`) what a credential can do. Before any call it lists the providers and notes that the requests appear in their audit logs, then asks once.
+By default it is online: it asks AWS (identity, attached policies, access key last-used) and GitHub (`gh api user`) what a credential can do. Before any call it lists the providers and notes that the requests appear in their audit logs, then asks once. The GitHub check is skipped when the `gh` configuration could redirect its requests or contains options agentctl does not recognise.
 
 - Answer `n`, or pass `--offline`: nothing leaves the machine.
 - `--yes`: skip the question.

@@ -137,3 +137,20 @@ func TestSkippedEnterpriseCredentialStaysListed(t *testing.T) {
 		t.Errorf("%+v", c)
 	}
 }
+
+// Spoofed names: only a host of GitHub's own (github.com, a real *.ghe.com name) takes GH_TOKEN, and only the exact GH_HOST vouches for a host.
+// A look-alike gets no environment credential at all; its stored account (its own token) is still checked, as for any file-only host.
+func TestResolveSpoofedHostNamesNotChecked(t *testing.T) {
+	for _, h := range []string{"x.ghe.com.evil.example", "ghe.com"} {
+		_, errs := resolveHosts(t, h+":\n  user: m\n", map[string]string{"GH_TOKEN": canary})
+		if _, ok := errs["@"+h]; ok {
+			t.Errorf("%s: GH_TOKEN credential exists for a look-alike host", h)
+		}
+	}
+	// GH_HOST with a port names a different host than the key without one
+	hosts, errs := resolveHosts(t, "ghe.example.com:\n  user: m\n", map[string]string{"GH_ENTERPRISE_TOKEN": canary, "GH_HOST": "ghe.example.com:8443"})
+	if slices.Contains(hosts, "ghe.example.com") && errs["@ghe.example.com"] == nil {
+		t.Errorf("queried with the enterprise token: %v", hosts)
+	}
+	wantSkip(t, errs, "@ghe.example.com")
+}

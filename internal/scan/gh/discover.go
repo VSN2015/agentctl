@@ -23,10 +23,17 @@ type Scanner struct {
 	envHost map[string]bool // hosts that have an environment-token credential (set by Discover)
 	// hosts whose environment token Resolve must not send: not GitHub's and not named by GH_HOST (set by Discover)
 	unnamed map[string]bool
+	// hosts whose hosts.yml entry sets a key gh does not write itself (api_host, http_unix_socket, anything new): requests could
+	// go elsewhere, so Resolve makes no call; flagAll is the same for a merge key that can hide a whole entry (set by Discover)
+	flagged map[string]bool
+	flagAll bool
+	// why config.yml forbids every online check ("" when it does not); set by Discover
+	cfgSkip string
+	dir     string // the absolute gh configuration directory that was checked ("" when unknown); Resolve pins gh to it
 }
 
 func New(r scan.Runner) *Scanner {
-	return &Scanner{run: r, envHost: map[string]bool{}, unnamed: map[string]bool{}}
+	return &Scanner{run: r, envHost: map[string]bool{}, unnamed: map[string]bool{}, flagged: map[string]bool{}}
 }
 
 func (s *Scanner) Name() string     { return "gh" }
@@ -180,7 +187,7 @@ func (s *Scanner) Discover(env scan.Env) ([]model.Credential, error) {
 		dir = filepath.Join(env.Home, ".config", "gh")
 	}
 	path := filepath.Join(dir, "hosts.yml")
-	s.envHost, s.unnamed = map[string]bool{}, map[string]bool{}
+	s.envHost, s.unnamed, s.flagged, s.flagAll, s.cfgSkip, s.dir = map[string]bool{}, map[string]bool{}, map[string]bool{}, false, "", ""
 
 	var notes []string
 	var creds []model.Credential
@@ -209,15 +216,20 @@ func (s *Scanner) Discover(env scan.Env) ([]model.Credential, error) {
 	switch {
 	case dir == "":
 		notes = append(notes, "hosts file skipped: no home directory")
+		s.cfgSkip = noDirReason // gh would find its own directory: it cannot be checked
 	case !filepath.IsAbs(dir):
 		notes = append(notes, "hosts file skipped: configuration directory is not an absolute path")
+		s.cfgSkip = noDirReason
 	default:
+		s.dir = dir
+		s.cfgSkip = configSkip(filepath.Join(dir, "config.yml"))
 		if buf, err := model.ReadRegularFile(path); err == nil {
 			type fileHost struct {
 				host string
 				r    *entryResult
 			}
 			memo := map[*yaml.Node]*entryResult{} // many host keys may alias one large mapping
+			extraKey := map[*yaml.Node]bool{}
 			var hosts []fileHost
 			wantHost, seenDefault, seenWant := "", false, false
 			if h := getenv("GH_HOST"); validHost.MatchString(h) {
@@ -236,6 +248,10 @@ func (s *Scanner) Discover(env scan.Env) ([]model.Credential, error) {
 				for i := 0; !failed && i+1 < len(top.Content); i += 2 {
 					k := top.Content[i]
 					if k.Kind != yaml.ScalarNode || !validHost.MatchString(k.Value) { // only plain scalar keys; never echo the key
+						// a merge, alias or complex key can bring in or hide a host entry unseen
+						if k.Kind != yaml.ScalarNode || k.Value == "<<" {
+							s.flagAll = true
+						}
 						badHosts++
 						continue
 					}
@@ -248,6 +264,12 @@ func (s *Scanner) Discover(env scan.Env) ([]model.Credential, error) {
 						continue
 					}
 					host := strings.ToLower(k.Value)
+					if v.Kind == yaml.MappingNode { // before the host cap: a later duplicate entry still flags the host
+						if _, ok := extraKey[v]; !ok {
+							extraKey[v] = hasExtraKey(v)
+						}
+						s.flagged[host] = s.flagged[host] || extraKey[v]
+					}
 					// file order decides what is kept; the first github.com and the first GH_HOST entry are never pushed out by decoys
 					// gh matches keys exactly, so the exemption goes by the raw key: a case variant is a plain decoy
 					isDefault, isWant := k.Value == defaultHost, wantHost != "" && k.Value == wantHost
@@ -344,6 +366,12 @@ func (s *Scanner) Discover(env scan.Env) ([]model.Credential, error) {
 		}
 	}
 
+	// gh still reads a hosts file the scanner could not inspect, and may honour api_host in it: no online check.
+	// A config.yml reason set earlier is kept.
+	if failed && s.cfgSkip == "" {
+		s.cfgSkip = "the gh hosts file could not be read; not checked online"
+	}
+
 	hosts := slices.Clone(fileHosts)
 	named := "" // the host the user named: the validated, lower-cased GH_HOST
 	if h := getenv("GH_HOST"); h != "" {
@@ -413,4 +441,94 @@ func (s *Scanner) Discover(env scan.Env) ([]model.Credential, error) {
 		creds[i].Notes = append(creds[i].Notes, notes...)
 	}
 	return creds, nil
+}
+
+// hostOptions are the host-scoped options `gh config set --host` writes under hosts.<h> and copies under users.<active>
+// (internal/config/config.go:106-112); none changes where a request goes. api_host and http_unix_socket do (gh reads them from
+// hosts.<h>, config.go:62-75), so they are not listed; clipboard is global-only (:908) and never written per host.
+var hostOptions = []string{"git_protocol", "editor", "prompt", "prefer_editor_prompt", "pager", "browser", "color_labels",
+	"accessible_colors", "accessible_prompter", "spinner", "expiring_credentials", "telemetry"}
+
+// hostKeys are the only keys gh itself writes in a hosts.yml host entry (config.go:533,570,631,668,539). Any other key flags the host:
+// Resolve then makes no call.
+var hostKeys = append([]string{"user", "users", "oauth_token"}, hostOptions...)
+
+// userKeys are the only keys gh writes under users.<name>: oauth_token (config.go:510), a refreshable_oauth_token mapping when
+// no keyring is available (refreshable.go:326-342, :593-598; never at host level) and the copied options. gh reads only the two
+// tokens there (config.go:667,704; refreshable.go:231); any other key flags the host.
+var userKeys = append([]string{"oauth_token", "refreshable_oauth_token"}, hostOptions...)
+
+// hasExtraKey compares raw key text; an alias, merge or other non-scalar key counts as extra. Values are never read, except that
+// it looks at the keys of each users.<name> mapping. A null or scalar per-user value is what gh writes at login.
+func hasExtraKey(n *yaml.Node) bool {
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i], n.Content[i+1]
+		if k.Kind != yaml.ScalarNode || !slices.Contains(hostKeys, k.Value) {
+			return true
+		}
+		if k.Value != "users" || (v.Kind == yaml.ScalarNode) {
+			continue
+		}
+		if v.Kind != yaml.MappingNode {
+			return true
+		}
+		for j := 0; j+1 < len(v.Content); j += 2 {
+			u := v.Content[j+1]
+			if v.Content[j].Kind != yaml.ScalarNode || (u.Kind != yaml.ScalarNode && u.Kind != yaml.MappingNode) {
+				return true
+			}
+			for m := 0; u.Kind == yaml.MappingNode && m+1 < len(u.Content); m += 2 {
+				if uk := u.Content[m]; uk.Kind != yaml.ScalarNode || !slices.Contains(userKeys, uk.Value) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+const noDirReason = "the gh configuration directory could not be determined; not checked online"
+
+// configKeys are the top-level config.yml keys that cannot redirect or expose a request: the options gh defines
+// (internal/config/config.go:23-43 and Options, :823-960 in gh v2.103.3) plus aliases and version, without api_host,
+// hosts and http_unix_socket. An unknown key is refused on purpose: gh may add an option that redirects requests.
+var configKeys = []string{"version", "git_protocol", "editor", "prompt", "prefer_editor_prompt", "pager", "aliases", "browser",
+	"color_labels", "accessible_colors", "accessible_prompter", "spinner", "clipboard", "expiring_credentials", "telemetry"}
+
+// configSkip reads <gh config dir>/config.yml and returns the reason no online check may run, or "".
+// Only the keys in configKeys are allowed. A top-level http_unix_socket makes gh send every request over a local socket,
+// api_host redirects them, and a top-level hosts map replaces hosts.yml for gh (go-gh appends hosts.yml after config.yml and
+// the first match wins). Nodes only, no Decode; a value is never read or echoed.
+func configSkip(path string) string {
+	buf, err := model.ReadRegularFile(path)
+	if os.IsNotExist(err) {
+		return ""
+	}
+	const unreadable = "the gh config file could not be read; not checked online"
+	if err != nil {
+		return unreadable
+	}
+	var doc yaml.Node
+	if yaml.Unmarshal(buf, &doc) != nil {
+		return unreadable
+	}
+	if len(doc.Content) == 0 {
+		return ""
+	}
+	top := doc.Content[0]
+	if top.Kind == yaml.ScalarNode && top.Tag == "!!null" {
+		return ""
+	}
+	if top.Kind != yaml.MappingNode {
+		return unreadable
+	}
+	for i := 0; i+1 < len(top.Content); i += 2 {
+		switch k := top.Content[i]; {
+		case k.Kind == yaml.ScalarNode && k.Value == "http_unix_socket":
+			return "the gh config file routes requests through a local socket; not checked online"
+		case k.Kind != yaml.ScalarNode || !slices.Contains(configKeys, k.Value): // includes <<, aliases, hosts, api_host
+			return "the gh config file sets options that are not known to be safe; not checked online"
+		}
+	}
+	return ""
 }
