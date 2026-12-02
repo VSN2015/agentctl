@@ -83,11 +83,11 @@ Start with `agentctl doctor --offline` to see a report without any network reque
 
 ## What it reads
 
-It reads the files and environment where credentials are configured (for example `~/.aws`, the `gh` hosts file, environment variables), Claude Code settings and session history under every project, and your shell history. It writes nothing to disk; this includes online runs, which skip any profile whose resolution would need a helper process, an MFA code, an SSO refresh or an `aws login` refresh (each skipped with a note).
+It reads the files and environment where credentials are configured (for example `~/.aws`, the `gh` hosts file, environment variables), Claude Code settings and session history under every project, and your shell history. It writes nothing to disk, apart from a temporary directory it creates and removes for the online `gh` check; online runs skip any profile whose resolution would need a helper process, an MFA code, an SSO refresh or an `aws login` refresh (each skipped with a note).
 
 ## What it contacts, and when
 
-By default it is online: it asks AWS (identity, attached policies, access key last-used) and GitHub (`gh api user`) what a credential can do. Before any call it lists the providers and notes that the requests appear in their audit logs, then asks once. The GitHub check is skipped when the `gh` configuration could redirect its requests or contains options agentctl does not recognise.
+By default it is online: it asks AWS (identity, attached policies, access key last-used) and GitHub (`gh api user`) what a credential can do. Before any call it lists the providers and notes that the requests appear in their audit logs, then asks once. `gh` is run with a private, empty configuration (a temporary directory agentctl creates and removes), so files in the `gh` config directory cannot redirect the request, and a token stored in the `gh` hosts file is not checked online.
 
 - Answer `n`, or pass `--offline`: nothing leaves the machine.
 - `--yes`: skip the question.

@@ -451,18 +451,18 @@ func TestDiscoverYAMLErrorsNeverEchoContent(t *testing.T) {
 	}
 }
 
+// A token value must never be held: the only token-related fields are booleans saying a token KEY exists.
 func TestHostEntryHasNoTokenField(t *testing.T) {
-	typ := reflect.TypeOf(hostEntry{})
-	if typ.NumField() != 3 || typ.Field(0).Name != "User" || typ.Field(1).Name != "Users" || typ.Field(2).Name != "badUser" {
-		t.Fatalf("hostEntry fields: %v", typ)
-	}
-	if typ.Field(1).Type != reflect.TypeOf(map[string]account{}) || reflect.TypeOf(account{}).NumField() != 0 {
-		t.Fatalf("Users must be map[string]account with an empty account")
-	}
-	for i := 0; i < typ.NumField(); i++ {
-		if strings.Contains(strings.ToLower(typ.Field(i).Name), "token") {
-			t.Errorf("token field %s", typ.Field(i).Name)
+	for _, typ := range []reflect.Type{reflect.TypeOf(hostEntry{}), reflect.TypeOf(account{})} {
+		for i := 0; i < typ.NumField(); i++ {
+			f := typ.Field(i)
+			if strings.Contains(strings.ToLower(f.Name), "token") && f.Type.Kind() != reflect.Bool {
+				t.Errorf("%s.%s holds a %s, want bool", typ, f.Name, f.Type)
+			}
 		}
+	}
+	if reflect.TypeOf(hostEntry{}).Field(1).Type != reflect.TypeOf(map[string]account{}) {
+		t.Fatalf("Users must be map[string]account")
 	}
 }
 
@@ -524,7 +524,7 @@ func TestResolveRunsExactlyOneReadOnlyCommand(t *testing.T) {
 	if f.name != "gh" || !reflect.DeepEqual(f.args, []string{"api", "-i", "--hostname", "ghe.example.com", "user"}) {
 		t.Errorf("command: %s %v", f.name, f.args)
 	}
-	for _, want := range []string{"GH_NO_UPDATE_NOTIFIER=1", "GH_PROMPT_DISABLED=1"} {
+	for _, want := range []string{"GH_NO_UPDATE_NOTIFIER=1", "GH_PROMPT_DISABLED=1", "GH_TELEMETRY=0"} {
 		found := false
 		for _, e := range f.env {
 			found = found || e == want
@@ -632,7 +632,7 @@ func TestDiscoverRefusesFIFOAndOversizeHostsFile(t *testing.T) {
 	}
 }
 
-const threeLogins = "github.com:\n  user: alice\n  users:\n    alice:\n      oauth_token: " + canary + "\n    bob:\n"
+const threeLogins = "github.com:\n  user: alice\n  users:\n    alice:\n    bob:\n" // tokens in the keyring: no oauth_token key
 
 func ghAnswer(login string) []byte {
 	return []byte("HTTP/2.0 200 OK\nX-Oauth-Scopes: repo\r\n\r\n{\"login\":\"" + login + "\"}")
@@ -661,7 +661,7 @@ func TestResolveOnlyCredentialInEffect(t *testing.T) {
 		if f.n != 1 || !reflect.DeepEqual(f.args, []string{"api", "-i", "--hostname", host, "user"}) {
 			t.Errorf("calls=%d args=%v", f.n, f.args)
 		}
-		for _, want := range []string{"GH_NO_UPDATE_NOTIFIER=1", "GH_PROMPT_DISABLED=1"} {
+		for _, want := range []string{"GH_NO_UPDATE_NOTIFIER=1", "GH_PROMPT_DISABLED=1", "GH_TELEMETRY=0"} {
 			if !contains(f.env, want) {
 				t.Errorf("env lacks %s: %v", want, f.env)
 			}
@@ -706,7 +706,7 @@ func TestResolveOnlyCredentialInEffect(t *testing.T) {
 	})
 	t.Run("bare host", func(t *testing.T) {
 		f := &fakeRunner{out: ghAnswer("whoever")}
-		res, errs := resolveAll(t, "github.com:\n  oauth_token: "+canary+"\n", nil, f)
+		res, errs := resolveAll(t, "github.com:\n  git_protocol: ssh\n", nil, f)
 		if r := res["github.com"]; r == nil || r.Identity != "whoever" || errs["github.com"] != nil {
 			t.Errorf("%v %v", r, errs["github.com"])
 		}
