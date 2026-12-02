@@ -21,9 +21,13 @@ const defaultHost = "github.com"
 type Scanner struct {
 	run     scan.Runner
 	envHost map[string]bool // hosts that have an environment-token credential (set by Discover)
+	// hosts whose environment token Resolve must not send: not GitHub's and not named by GH_HOST (set by Discover)
+	unnamed map[string]bool
 }
 
-func New(r scan.Runner) *Scanner { return &Scanner{run: r, envHost: map[string]bool{}} }
+func New(r scan.Runner) *Scanner {
+	return &Scanner{run: r, envHost: map[string]bool{}, unnamed: map[string]bool{}}
+}
 
 func (s *Scanner) Name() string     { return "gh" }
 func (s *Scanner) Provider() string { return "GitHub" }
@@ -176,7 +180,7 @@ func (s *Scanner) Discover(env scan.Env) ([]model.Credential, error) {
 		dir = filepath.Join(env.Home, ".config", "gh")
 	}
 	path := filepath.Join(dir, "hosts.yml")
-	s.envHost = map[string]bool{}
+	s.envHost, s.unnamed = map[string]bool{}, map[string]bool{}
 
 	var notes []string
 	var creds []model.Credential
@@ -341,9 +345,11 @@ func (s *Scanner) Discover(env scan.Env) ([]model.Credential, error) {
 	}
 
 	hosts := slices.Clone(fileHosts)
+	named := "" // the host the user named: the validated, lower-cased GH_HOST
 	if h := getenv("GH_HOST"); h != "" {
 		if validHost.MatchString(h) {
-			hosts = append(hosts, strings.ToLower(h))
+			named = strings.ToLower(h)
+			hosts = append(hosts, named)
 		} else {
 			notes = append(notes, "ignored GH_HOST: invalid host name")
 		}
@@ -378,6 +384,11 @@ func (s *Scanner) Discover(env scan.Env) ([]model.Credential, error) {
 		} else {
 			haveEnterpriseHost = true
 			addEnv(h, enterprise)
+		}
+		// gh sends the environment token to any host that is not github.com or *.ghe.com (enterprise token) and to github.localhost (GH_TOKEN).
+		// hosts.yml is writable by the audited agent, so a host from it alone must not receive the token during an online check.
+		if s.envHost[h] && h != named && h != defaultHost && !strings.HasSuffix(h, ".ghe.com") {
+			s.unnamed[h] = true
 		}
 	}
 	for _, c := range stored {

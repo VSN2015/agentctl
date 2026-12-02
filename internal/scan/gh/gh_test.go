@@ -713,7 +713,7 @@ func TestResolveOnlyCredentialInEffect(t *testing.T) {
 	})
 	t.Run("enterprise env token", func(t *testing.T) {
 		f := &fakeRunner{out: ghAnswer("bob")}
-		res, errs := resolveAll(t, "ghe.example.com:\n  user: bob\n", map[string]string{"GH_ENTERPRISE_TOKEN": canary}, f)
+		res, errs := resolveAll(t, "ghe.example.com:\n  user: bob\n", map[string]string{"GH_ENTERPRISE_TOKEN": canary, "GH_HOST": "ghe.example.com"}, f) // the host must be named by GH_HOST
 		wantArgs(t, f, "ghe.example.com")
 		if res["@ghe.example.com"] == nil || res["bob@ghe.example.com"] != nil || errs["bob@ghe.example.com"] != nil {
 			t.Errorf("%v %v", res, errs)

@@ -17,6 +17,8 @@ func (s *Scanner) Resolve(ctx context.Context, c model.Credential) (*model.Resol
 	switch {
 	case c.Host == "":
 		return nil, &scan.SkipError{Reason: "no host to query"}
+	case c.Kind == "env-token" && s.unnamed[c.Host]: // never send the user's token to a host only hosts.yml names
+		return nil, &scan.SkipError{Reason: "the host comes only from the gh hosts file; set GH_HOST to check it online"}
 	case c.Kind == "env-token": // gh prefers the environment token
 	case c.Kind == "file-host" && !s.envHost[c.Host]: // active stored account, nothing overrides it
 	default:
