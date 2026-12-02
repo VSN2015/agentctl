@@ -9,23 +9,16 @@ import (
 	"testing"
 
 	"github.com/VSN2015/agentctl/internal/canaryhome"
-	"github.com/VSN2015/agentctl/internal/registry"
-	"github.com/VSN2015/agentctl/internal/run"
 )
 
-// e2eRun drives the full cobra path over a canary home. The Exec seam builds the real deps but
-// leaves out the machine's managed-settings path (empty GOOS), so nothing outside the temp home is read.
+// e2eRun drives the full cobra path over a canary home. IO.SysRoot and IO.ManagedRoot point at empty
+// temp paths, so nothing outside the temp home is read.
 func e2eRun(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	h := canaryhome.New(t, false)
 	var out, errb bytes.Buffer
-	io := IO{In: strings.NewReader(""), Out: &out, Err: &errb, Getenv: h.Getenv, Home: h.Dir, Cwd: h.Dir, SysRoot: filepath.Join(h.Dir, "nosys")}
-	exec := func(ctx context.Context, o run.Options, io IO) int {
-		d := buildDeps(context.Background(), o, io)
-		d.Agents = registry.Agents(registry.AgentParams{Getenv: io.Getenv, Home: io.Home, Cwd: io.Cwd, GOOS: ""})
-		return run.Execute(ctx, o, d)
-	}
-	code := execute(context.Background(), newRoot(io, exec), args, io)
+	io := IO{In: strings.NewReader(""), Out: &out, Err: &errb, Getenv: h.Getenv, Home: h.Dir, Cwd: h.Dir, SysRoot: filepath.Join(h.Dir, "nosys"), ManagedRoot: filepath.Join(h.Dir, "nomanaged")}
+	code := execute(context.Background(), newRoot(io, defaultExec), args, io)
 	return code, out.String(), errb.String()
 }
 

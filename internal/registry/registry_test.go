@@ -48,7 +48,7 @@ func TestRegistryAgents(t *testing.T) {
 	}
 	now := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
 	read := func(env map[string]string) bool {
-		as := Agents(AgentParams{Getenv: func(k string) string { return env[k] }, Home: filepath.Join(dir, "home"), Cwd: dir, GOOS: "linux"})
+		as := Agents(AgentParams{Getenv: func(k string) string { return env[k] }, Home: filepath.Join(dir, "home"), Cwd: dir, GOOS: "linux", ManagedRoot: filepath.Join(dir, "nomanaged")})
 		if len(as) != 1 || as[0].Name() != "claude-code" {
 			t.Fatalf("agents = %v", as)
 		}
